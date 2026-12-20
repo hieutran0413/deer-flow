@@ -8,12 +8,9 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import httpx
-from langchain.tools import tool
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue
-
 from deerflow.agents.middlewares.input_sanitization_middleware import neutralize_untrusted_tags
 from deerflow.community.provider_credentials import resolve_api_key
 from deerflow.community.search_max_results import coerce_max_results
@@ -22,6 +19,8 @@ from deerflow.community.url_safety import (
 )
 from deerflow.config import get_app_config
 from deerflow.utils.file_io import await_drained
+from langchain.tools import tool
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue
 
 from .compat import coerce_max_chars, truncate_markdown, validate_hosted_fetch_url
 
@@ -121,6 +120,10 @@ def _format_error(container: str, value: object) -> _AnySearchError:
     return _AnySearchError("AnySearch returned an unexpected response format")
 
 
+def _reject_json_constant(_: str) -> NoReturn:
+    raise ValueError("Invalid JSON constant")
+
+
 @asynccontextmanager
 async def _new_client(timeout: float | httpx.Timeout = _TIMEOUT_SECONDS) -> AsyncIterator[httpx.AsyncClient]:
     # TLS setup blocks. Own the worker so cancellation cannot abandon the
@@ -175,7 +178,7 @@ async def _request(
         raise _AnySearchError("Could not reach AnySearch") from exc
 
     try:
-        envelope = response.json()
+        envelope = response.json(parse_constant=_reject_json_constant)
     except (ValueError, RecursionError) as exc:
         raise _AnySearchError("AnySearch returned invalid JSON") from exc
     if not isinstance(envelope, dict):
@@ -195,6 +198,20 @@ def _safe_output(text: str) -> str:
     # Escaped lone surrogates can survive JSON decoding, then break the next
     # model request when its SDK encodes the tool message as UTF-8.
     return neutralize_untrusted_tags(text.encode("utf-8", errors="replace").decode("utf-8"))
+
+
+def _json_output(data: object) -> str:
+    # Clean fields before JSON encoding, which escapes whitespace inside tags.
+    def clean(value: object) -> object:
+        if isinstance(value, str):
+            return _safe_output(value)
+        if isinstance(value, dict):
+            return {_safe_output(key): clean(entry) for key, entry in value.items()}
+        if isinstance(value, list):
+            return [clean(entry) for entry in value]
+        return value
+
+    return json.dumps(clean(data), ensure_ascii=False)
 
 
 def _string(value: object) -> str:
@@ -257,8 +274,8 @@ async def web_search_tool(query: str, max_results: int | None = None, tag: str |
         async with _new_client() as client:
             results = await _search(client, key, client_name, query, _result_count(max_results, configured_count), tag, params)
     except _AnySearchError as exc:
-        return _safe_output(json.dumps({"error": str(exc)}, ensure_ascii=False))
-    return _safe_output(json.dumps(results, ensure_ascii=False))
+        return _json_output({"error": str(exc)})
+    return _json_output(results)
 
 
 @tool("web_fetch", parse_docstring=True)

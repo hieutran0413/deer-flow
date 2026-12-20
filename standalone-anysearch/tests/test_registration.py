@@ -39,11 +39,16 @@ def _entry():
 
 
 def _config(uses, *, secrets=None):
-    return AppConfig(tools=[ToolConfig(name=name, group="web", use=use, **(secrets or {}).get(name, {})) for name, use in uses.items()])
+    return AppConfig(sandbox={"use": "deerflow.sandbox.local:LocalSandboxProvider"}, tools=[ToolConfig(name=name, group="web", use=use, **(secrets or {}).get(name, {})) for name, use in uses.items()])
 
 
 def _available(config, extensions):
-    return {t.name: t for t in get_available_tools(groups=["web"], include_mcp=False, app_config=config, extensions=extensions)}
+    registered = get_available_tools(groups=["web"], include_mcp=False, app_config=config, extensions=extensions)
+    names = [tool.name for tool in registered]
+    for name in _DEFAULT:
+        assert names.count(name) == 1
+    assert len(names) == len(set(names))
+    return {t.name: t for t in registered}
 
 
 def _signature(tool):
@@ -102,12 +107,14 @@ async def test_advanced_only_coexists_and_does_not_inherit_other_provider_keys(m
 
 def test_each_generic_provider_is_replaced_independently():
     baseline = _available(_config(_DEFAULT), ExtensionRegistry().build())
-    for name, replacement in _GENERIC.items():
-        actual = _available(_config({**_DEFAULT, name: replacement}), _installed())
+    for replacements in ({"web_search"}, {"web_fetch"}, set(_GENERIC)):
+        uses = {name: _GENERIC[name] if name in replacements else provider for name, provider in _DEFAULT.items()}
+        actual = _available(_config(uses), _installed())
         assert set(actual) == set(baseline)
-        other = next(n for n in _DEFAULT if n != name)
-        assert _signature(actual[other]) == _signature(baseline[other])
-        assert _signature(actual[name]) == _signature(getattr(tools, f"{name}_tool"))
+        for name in _DEFAULT:
+            expected = getattr(tools, f"{name}_tool") if name in replacements else baseline[name]
+            assert _signature(actual[name]) == _signature(expected)
+            assert actual[name].coroutine is expected.coroutine
 
 
 def test_batch_schema_has_no_nested_object_or_nullable_union():

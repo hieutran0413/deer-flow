@@ -8,7 +8,7 @@ import httpx
 from langchain.tools import tool
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue
 
-from .tools import _AnySearchError, _format_error, _new_client, _request, _result_count, _safe_output, _search_results, _SearchArguments, _settings, _string
+from .tools import _AnySearchError, _format_error, _json_output, _new_client, _request, _result_count, _search_results, _SearchArguments, _settings, _string
 
 _MAX_BATCH_QUERIES = 5
 _MAX_DISCOVERY_DOMAINS = 5
@@ -35,6 +35,8 @@ _BatchItemText = Annotated[str, BeforeValidator(_batch_item_text, json_schema_in
 
 
 class _BatchSearchArguments(BaseModel):
+    """Run one to five AnySearch queries in parallel, preserving input order and individual errors."""
+
     model_config = ConfigDict(extra="forbid")
 
     # Bounds are advertised without rejecting an otherwise useful invocation
@@ -57,7 +59,17 @@ def _objects(rows: object, label: str) -> list[dict]:
 async def _catalog(client: httpx.AsyncClient, key: str | None, client_name: str, domains: list[str] | None = None) -> list[dict]:
     if domains is None:
         data = await _request(client, "GET", "/v1/domains", key, client_name)
-        return [{field: domain[field] for field in ("domain", "description", "sub_domain_count") if field in domain} for domain in _objects(data.get("domains"), "domains") if _string(domain.get("domain"))]
+        catalog = []
+        for domain in _objects(data.get("domains"), "domains"):
+            if not (name := _string(domain.get("domain"))):
+                continue
+            entry: dict[str, str | int] = {"domain": name}
+            if isinstance(description := domain.get("description"), str):
+                entry["description"] = description
+            if type(count := domain.get("sub_domain_count")) is int:
+                entry["sub_domain_count"] = count
+            catalog.append(entry)
+        return catalog
 
     if not 1 <= len(domains) <= _MAX_DISCOVERY_DOMAINS or any(not domain.strip() for domain in domains):
         raise _AnySearchError("Provide one to five non-empty AnySearch domain names")
@@ -165,8 +177,8 @@ async def anysearch_capabilities_tool(domains: list[str] | None = None) -> str:
         async with _new_client() as client:
             catalog = await _catalog(client, key, client_name, domains)
     except _AnySearchError as exc:
-        return _safe_output(json.dumps({"error": str(exc)}, ensure_ascii=False))
-    return _safe_output(json.dumps({"domains": catalog}, ensure_ascii=False))
+        return _json_output({"error": str(exc)})
+    return _json_output({"domains": catalog})
 
 
 @tool("anysearch_batch_search", args_schema=_BatchSearchArguments, parse_docstring=True)
@@ -207,5 +219,4 @@ async def anysearch_batch_search_tool(queries: list[str]) -> str:
             return {"index": index, "query": item.query, "results": results}
 
         results = await asyncio.gather(*(run(index, raw) for index, raw in enumerate(queries)))
-    return _safe_output(json.dumps(results, ensure_ascii=False))
-
+    return _json_output(results)

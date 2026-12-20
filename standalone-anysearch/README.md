@@ -7,8 +7,10 @@ Every tool is selected explicitly with `use:` in `config.yaml`.
 
 ## Install and configure
 
-This is a pre-release source package for review. From an existing DeerFlow
-checkout, install the local package with its official installer:
+This is a pre-release source package for review. From a configured DeerFlow
+checkout with an existing config.yaml, run the official installer and confirm
+the trusted source prompt. This step installs and enables the package, but
+does not add tool entries.
 
 ```bash
 make extension-install SOURCE="/absolute/path/to/standalone-anysearch"
@@ -105,7 +107,7 @@ uv run --project backend --no-sync ruff format --check "$PACKAGE"
 Use a disposable host environment. The tests include the installed entry point,
 real host registry (disabled, advanced-only, independent replacements), mock
 HTTPX transports, validation and cancellation regressions, and SDK schema
-checks. They require no provider key or live model calls. Verify on v2.2.0 and
+checks. They require no provider key or live model calls. Repeat on v2.2.0 and
 current main before release. Do not publish a release until maintainer review.
 
 Ported from the audited integration at `72316cbe79c010fb5b1ac63a9faff2bbfcc3392e`
